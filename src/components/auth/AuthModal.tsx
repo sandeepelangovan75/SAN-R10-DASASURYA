@@ -272,7 +272,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         return;
       }
     } catch (err: any) {
-      setError(err?.message || 'Error creating account. Please try again.');
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('unexpected token') || msg.toLowerCase().includes('not valid json')) {
+        setError(
+          'Received an invalid non-JSON response during signup. Verify VITE_SUPABASE_URL points to your Supabase project (https://<project-ref>.supabase.co) and redeploy/refresh.'
+        );
+      } else {
+        setError(msg || 'Error creating account. Please try again.');
+      }
     } finally {
       setLoading(false);
     }
