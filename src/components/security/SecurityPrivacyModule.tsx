@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { SUPPORTED_LANGUAGES, getLanguageName } from '../../data/languages';
 import { storageService } from '../../services/storageService';
+import { supabaseDbService } from '../../services/supabaseDbService';
+import { supabaseStorageService } from '../../services/supabaseStorageService';
 import { LanguageCode, LanguagePreferences, UserAccount, UserProfile } from '../../types';
 import { 
   ShieldCheck, 
@@ -14,7 +16,9 @@ import {
   FileText, 
   AlertTriangle, 
   Check, 
-  ArrowLeft 
+  ArrowLeft,
+  Loader2,
+  AlertCircle
 } from 'lucide-react';
 
 interface SecurityPrivacyModuleProps {
@@ -43,30 +47,58 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
     user.languagePreferences?.learningLanguage || 'en'
   );
   const [langSaved, setLangSaved] = useState(false);
+  const [savingLang, setSavingLang] = useState(false);
 
   // Deletion Modal
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
-  // Consent Withdrawal
-  const [withdrawalMessage, setWithdrawalMessage] = useState<string | null>(null);
+  // Consent Withdrawal & Status Banner
+  const [savingConsent, setSavingConsent] = useState(false);
+  const [statusNotice, setStatusNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  const handleSaveLanguagePreferences = () => {
+  const handleSaveLanguagePreferences = async () => {
+    setSavingLang(true);
+    setLangSaved(false);
+    setStatusNotice(null);
+
     const newPrefs: LanguagePreferences = {
       interfaceLanguage,
       responseLanguage,
       learningLanguage,
     };
-    storageService.updateLanguagePreferences(user.id, newPrefs);
 
-    const updatedUser = {
-      ...user,
-      languagePreferences: newPrefs,
-    };
-    onUpdateUser(updatedUser);
+    try {
+      if (supabaseDbService.isConfigured()) {
+        const synced = await supabaseDbService.saveUserPreferences(user.id, newPrefs);
+        if (!synced) {
+          setStatusNotice({
+            type: 'error',
+            text: 'Could not save language preferences to Supabase. Please check your connection and try again.',
+          });
+          return;
+        }
+      }
 
-    setLangSaved(true);
-    setTimeout(() => setLangSaved(false), 3000);
+      storageService.updateLanguagePreferences(user.id, newPrefs);
+      const updatedUser = {
+        ...user,
+        languagePreferences: newPrefs,
+      };
+      onUpdateUser(updatedUser);
+
+      setLangSaved(true);
+      setStatusNotice({ type: 'success', text: 'Language preferences saved and synced.' });
+      setTimeout(() => setLangSaved(false), 3000);
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        text: err?.message || 'Unexpected error while saving language preferences.',
+      });
+    } finally {
+      setSavingLang(false);
+    }
   };
 
   const handleExportData = () => {
@@ -80,16 +112,80 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
     downloadAnchor.remove();
   };
 
-  const handleWithdrawConsent = (type: string) => {
-    storageService.withdrawConsent(user.id, type);
-    setWithdrawalMessage(`Consent for ${type.replace(/_/g, ' ')} recorded as withdrawn.`);
-    setTimeout(() => setWithdrawalMessage(null), 4000);
+  const handleWithdrawConsent = async (type: string) => {
+    setSavingConsent(true);
+    setStatusNotice(null);
+    const nextRecords = [
+      ...(user.consentRecords || []),
+      {
+        policyVersion: '2026.2',
+        consentedAt: new Date().toISOString(),
+        withdrawnAt: new Date().toISOString(),
+        types: [type],
+      },
+    ];
+
+    try {
+      if (supabaseDbService.isConfigured()) {
+        const result = await supabaseDbService.updateConsentRecords(user.id, nextRecords);
+        if (!result.success) {
+          setStatusNotice({
+            type: 'error',
+            text: result.error || 'Could not update consent records in Supabase.',
+          });
+          return;
+        }
+      }
+
+      storageService.withdrawConsent(user.id, type);
+      onUpdateUser({ ...user, consentRecords: nextRecords });
+      setStatusNotice({
+        type: 'success',
+        text: `Consent for ${type.replace(/_/g, ' ')} recorded as withdrawn.`,
+      });
+      setTimeout(() => setStatusNotice(null), 4000);
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        text: err?.message || 'Unexpected error while updating consent.',
+      });
+    } finally {
+      setSavingConsent(false);
+    }
   };
 
-  const handleExecuteAccountDeletion = () => {
+  const handleExecuteAccountDeletion = async () => {
     if (deleteConfirmText.trim().toLowerCase() !== user.username.toLowerCase()) return;
-    storageService.deleteAccount(user.id);
-    onAccountDeleted();
+    setDeleting(true);
+    setStatusNotice(null);
+
+    try {
+      if (supabaseDbService.isConfigured()) {
+        await supabaseStorageService.deleteAllUserFiles(user.id);
+        const result = await supabaseDbService.deleteUserData(user.id);
+        if (!result.success) {
+          setStatusNotice({
+            type: 'error',
+            text: `Some cloud records could not be deleted: ${result.errors.join(', ')}`,
+          });
+          setShowDeleteModal(false);
+          setDeleteConfirmText('');
+          return;
+        }
+      }
+
+      storageService.deleteAccount(user.id);
+      onAccountDeleted();
+    } catch (err: any) {
+      setStatusNotice({
+        type: 'error',
+        text: err?.message || 'Failed to delete account data from Supabase.',
+      });
+      setShowDeleteModal(false);
+      setDeleteConfirmText('');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   return (
@@ -124,10 +220,18 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
           </button>
         </div>
 
-        {withdrawalMessage && (
-          <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-            <Check className="w-4 h-4" />
-            <span>{withdrawalMessage}</span>
+        {statusNotice && (
+          <div className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+            statusNotice.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}>
+            {statusNotice.type === 'success' ? (
+              <Check className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{statusNotice.text}</span>
           </div>
         )}
 
@@ -250,9 +354,11 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
           <div className="flex justify-end pt-2">
             <button
               onClick={handleSaveLanguagePreferences}
-              className="px-5 py-2 bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold rounded-lg transition-colors shadow-sm"
+              disabled={savingLang}
+              className="px-5 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold rounded-lg transition-colors shadow-sm flex items-center gap-2"
             >
-              Update Language Preferences
+              {savingLang && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{savingLang ? 'Saving...' : 'Update Language Preferences'}</span>
             </button>
           </div>
         </div>
@@ -300,9 +406,11 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
               </div>
               <button
                 onClick={() => handleWithdrawConsent('learning_analytics')}
-                className="text-[11px] text-amber-400 hover:underline shrink-0 ml-2"
+                disabled={savingConsent}
+                className="text-[11px] text-amber-400 hover:underline disabled:opacity-50 shrink-0 ml-2 flex items-center gap-1"
               >
-                Withdraw Consent
+                {savingConsent && <Loader2 className="w-3 h-3 animate-spin" />}
+                <span>Withdraw Consent</span>
               </button>
             </div>
 
@@ -327,7 +435,7 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
           </div>
 
           <p className="text-xs text-slate-300 leading-relaxed">
-            Permanently delete your SAN_R-10 account. This permanently purges your profile, reading progress, notes, roadmaps, and wellness entries across all storage systems.
+            Permanently delete your SAN_R-10 profile, reading progress, notes, roadmaps, wellness entries, and uploaded files from local and Supabase storage. Removing the core authentication login record itself requires a server-side admin Edge Function.
           </p>
 
           <button
@@ -364,18 +472,20 @@ export const SecurityPrivacyModule: React.FC<SecurityPrivacyModuleProps> = ({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => { setShowDeleteModal(false); setDeleteConfirmText(''); }}
-                  className="px-4 py-2 bg-white/5 hover:bg-white/10 text-xs text-slate-400 rounded-lg"
+                  className="px-4 py-2 bg-white/5 hover:bg-white/10 disabled:opacity-40 text-xs text-slate-400 rounded-lg"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
-                  disabled={deleteConfirmText.trim().toLowerCase() !== user.username.toLowerCase()}
+                  disabled={deleting || deleteConfirmText.trim().toLowerCase() !== user.username.toLowerCase()}
                   onClick={handleExecuteAccountDeletion}
-                  className="px-5 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-xs font-semibold text-white rounded-lg"
+                  className="px-5 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-xs font-semibold text-white rounded-lg flex items-center gap-1.5"
                 >
-                  Permanently Delete Everything
+                  {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{deleting ? 'Deleting...' : 'Permanently Delete Everything'}</span>
                 </button>
               </div>
             </div>

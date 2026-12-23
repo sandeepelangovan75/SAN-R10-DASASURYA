@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { storageService } from '../../services/storageService';
+import { supabaseDbService } from '../../services/supabaseDbService';
 import { ParentalConsentRecord, UserAccount, UserProfile } from '../../types';
 import { 
   ShieldCheck, 
@@ -14,7 +15,8 @@ import {
   ArrowLeft,
   KeyRound,
   Eye,
-  Trash2
+  Trash2,
+  Loader2
 } from 'lucide-react';
 
 interface ParentalControlsDashboardProps {
@@ -55,6 +57,8 @@ export const ParentalControlsDashboard: React.FC<ParentalControlsDashboardProps>
   const [pinInput, setPinInput] = useState('');
   const [isUnlocked, setIsUnlocked] = useState(!parentalConsent.passcodePin);
   const [pinError, setPinError] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
   // Child statistics (educational milestones ONLY, private journals NOT exposed)
@@ -72,7 +76,11 @@ export const ParentalControlsDashboard: React.FC<ParentalControlsDashboardProps>
     }
   };
 
-  const handleSaveControls = () => {
+  const handleSaveControls = async () => {
+    setSaving(true);
+    setSaveError(null);
+    setSaveSuccess(false);
+
     const updatedConsent: ParentalConsentRecord = {
       required: user.isUnder12,
       authorized,
@@ -85,16 +93,30 @@ export const ParentalControlsDashboard: React.FC<ParentalControlsDashboardProps>
       allowedFeatures,
     };
 
-    storageService.updateParentalConsent(user.id, updatedConsent);
+    try {
+      if (supabaseDbService.isConfigured()) {
+        const result = await supabaseDbService.updateParentalConsent(user.id, updatedConsent);
+        if (!result.success) {
+          setSaveError(result.error || 'Could not save parental controls to Supabase.');
+          return;
+        }
+      }
 
-    const updatedUser = {
-      ...user,
-      parentalConsent: updatedConsent,
-    };
-    onUpdateUser(updatedUser);
+      storageService.updateParentalConsent(user.id, updatedConsent);
 
-    setSaveSuccess(true);
-    setTimeout(() => setSaveSuccess(false), 3000);
+      const updatedUser = {
+        ...user,
+        parentalConsent: updatedConsent,
+      };
+      onUpdateUser(updatedUser);
+
+      setSaveSuccess(true);
+      setTimeout(() => setSaveSuccess(false), 3000);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Unexpected error while saving safety policies.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const toggleFeature = (key: keyof ParentalConsentRecord['allowedFeatures']) => {
@@ -175,9 +197,16 @@ export const ParentalControlsDashboard: React.FC<ParentalControlsDashboardProps>
         {isUnlocked && (
           <div className="space-y-6 animate-in fade-in duration-200">
             
+            {saveError && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
             {saveSuccess && (
               <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-                <Check className="w-4 h-4" />
+                <Check className="w-4 h-4 shrink-0" />
                 <span>Parental controls and permissions updated successfully.</span>
               </div>
             )}
@@ -357,10 +386,12 @@ export const ParentalControlsDashboard: React.FC<ParentalControlsDashboardProps>
               <div className="flex justify-end pt-3">
                 <button
                   type="button"
+                  disabled={saving}
                   onClick={handleSaveControls}
-                  className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs rounded-lg transition-colors shadow-md"
+                  className="px-6 py-2.5 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-black font-bold text-xs rounded-lg transition-colors shadow-md flex items-center gap-2"
                 >
-                  Save & Apply Safety Policies
+                  {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{saving ? 'Saving...' : 'Save & Apply Safety Policies'}</span>
                 </button>
               </div>
             </div>

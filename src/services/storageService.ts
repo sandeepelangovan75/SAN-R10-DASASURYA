@@ -26,6 +26,7 @@ import {
 import { HEAD_PILLARS, COURSES, getHeadById } from '../data/curriculum';
 import { DEFAULT_LANGUAGE_PREFERENCES } from '../data/languages';
 import { supabaseDbService } from './supabaseDbService';
+import { supabaseStorageService } from './supabaseStorageService';
 
 const STORAGE_KEYS = {
   ACCOUNTS: 'dasasurya_accounts_v2',
@@ -181,7 +182,7 @@ export const storageService = {
       age,
       isUnder12,
       isMinor,
-      passwordHash: btoa(user.password),
+      passwordHash: user.password ? btoa(user.password) : '',
       role: assignedRole,
       parentalConsent,
       consentRecords,
@@ -356,11 +357,15 @@ export const storageService = {
     const accounts = this.getAccounts();
     const idx = accounts.findIndex(a => a.id === userId);
     if (idx !== -1) {
-      accounts[idx].parentalConsent = {
+      const merged = {
         ...accounts[idx].parentalConsent!,
         ...consentUpdate,
       };
+      accounts[idx].parentalConsent = merged;
       setToStorage(STORAGE_KEYS.ACCOUNTS, accounts);
+      try {
+        supabaseDbService.updateParentalConsent(userId, merged).catch(() => {});
+      } catch (e) {}
       this.recordAuditLog(userId, accounts[idx].email, accounts[idx].role, 'PARENTAL_CONSENT_UPDATED', 'CHILD_SAFETY');
     }
   },
@@ -376,6 +381,9 @@ export const storageService = {
         types: [consentType],
       });
       setToStorage(STORAGE_KEYS.ACCOUNTS, accounts);
+      try {
+        supabaseDbService.updateConsentRecords(userId, accounts[idx].consentRecords).catch(() => {});
+      } catch (e) {}
       this.recordAuditLog(userId, accounts[idx].email, accounts[idx].role, 'CONSENT_WITHDRAWN', 'PRIVACY', consentType);
     }
   },
@@ -548,12 +556,18 @@ export const storageService = {
     };
     all.unshift(newNote);
     setToStorage(STORAGE_KEYS.NOTES, all);
+    try {
+      supabaseDbService.saveNote(newNote).catch(() => {});
+    } catch (e) {}
     return newNote;
   },
 
   deleteNote(noteId: string): void {
     const all = getFromStorage<UserNote[]>(STORAGE_KEYS.NOTES, []);
     setToStorage(STORAGE_KEYS.NOTES, all.filter(n => n.id !== noteId));
+    try {
+      supabaseDbService.deleteNote(noteId).catch(() => {});
+    } catch (e) {}
   },
 
   // Bookmarks
@@ -569,9 +583,12 @@ export const storageService = {
     if (existingIdx !== -1) {
       all.splice(existingIdx, 1);
       setToStorage(STORAGE_KEYS.BOOKMARKS, all);
+      try {
+        supabaseDbService.deleteBookmark(userId, chapterId).catch(() => {});
+      } catch (e) {}
       return false; // Removed
     } else {
-      all.unshift({
+      const bm: Bookmark = {
         id: 'bm_' + Date.now(),
         userId,
         chapterId,
@@ -579,8 +596,12 @@ export const storageService = {
         headId,
         headName,
         createdAt: new Date().toISOString(),
-      });
+      };
+      all.unshift(bm);
       setToStorage(STORAGE_KEYS.BOOKMARKS, all);
+      try {
+        supabaseDbService.upsertBookmark(bm).catch(() => {});
+      } catch (e) {}
       return true; // Added
     }
   },
@@ -600,6 +621,9 @@ export const storageService = {
     const all = getFromStorage<CalendarEvent[]>(STORAGE_KEYS.CALENDAR, []);
     all.push(event);
     setToStorage(STORAGE_KEYS.CALENDAR, all);
+    try {
+      supabaseDbService.upsertCalendarEvent(event).catch(() => {});
+    } catch (e) {}
   },
 
   updateCalendarEvent(eventId: string, updates: Partial<CalendarEvent>): void {
@@ -608,6 +632,9 @@ export const storageService = {
     if (idx !== -1) {
       all[idx] = { ...all[idx], ...updates };
       setToStorage(STORAGE_KEYS.CALENDAR, all);
+      try {
+        supabaseDbService.upsertCalendarEvent(all[idx]).catch(() => {});
+      } catch (e) {}
     }
   },
 
@@ -617,12 +644,18 @@ export const storageService = {
     if (evt) {
       evt.isCompleted = !evt.isCompleted;
       setToStorage(STORAGE_KEYS.CALENDAR, all);
+      try {
+        supabaseDbService.upsertCalendarEvent(evt).catch(() => {});
+      } catch (e) {}
     }
   },
 
   deleteCalendarEvent(eventId: string): void {
     const all = getFromStorage<CalendarEvent[]>(STORAGE_KEYS.CALENDAR, []);
     setToStorage(STORAGE_KEYS.CALENDAR, all.filter(e => e.id !== eventId));
+    try {
+      supabaseDbService.deleteCalendarEvent(eventId).catch(() => {});
+    } catch (e) {}
   },
 
   // Daily Habits for MY DAY
@@ -654,6 +687,9 @@ export const storageService = {
         this.addCredits(userId, 5, `Completed Habit: ${habit.title}`);
       }
       setToStorage(STORAGE_KEYS.HABITS, all);
+      try {
+        supabaseDbService.upsertDailyHabit(habit).catch(() => {});
+      } catch (e) {}
     }
   },
 
@@ -667,8 +703,9 @@ export const storageService = {
 
   addCredits(userId: string, amount: number, action: string): void {
     const all = getFromStorage<SanCreditRecord[]>(STORAGE_KEYS.CREDITS, []);
+    const id = 'cred_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6);
     all.unshift({
-      id: 'cred_' + Date.now(),
+      id,
       userId,
       amount,
       action,
@@ -677,7 +714,7 @@ export const storageService = {
     setToStorage(STORAGE_KEYS.CREDITS, all);
 
     try {
-      supabaseDbService.addActivityRecord(userId, amount, action).catch(() => {});
+      supabaseDbService.addActivityRecord(userId, amount, action, id).catch(() => {});
     } catch (e) {}
   },
 
@@ -691,6 +728,9 @@ export const storageService = {
     const all = getFromStorage<RavanaMindAnalysis[]>(STORAGE_KEYS.RAVANA_MIND, []);
     all.unshift(analysis);
     setToStorage(STORAGE_KEYS.RAVANA_MIND, all);
+    try {
+      supabaseDbService.saveRavanaMindAnalysis(analysis).catch(() => {});
+    } catch (e) {}
     this.addCredits(analysis.userId, 25, 'Conducted Multi-Perspective Problem Decomposition in RAVANA MIND');
   },
 
@@ -709,11 +749,17 @@ export const storageService = {
       all.unshift(session);
     }
     setToStorage(STORAGE_KEYS.CONVERSATIONS, all);
+    try {
+      supabaseDbService.saveConversation(session).catch(() => {});
+    } catch (e) {}
   },
 
   deleteConversation(sessionId: string): void {
     const all = getFromStorage<ConversationSession[]>(STORAGE_KEYS.CONVERSATIONS, []);
     setToStorage(STORAGE_KEYS.CONVERSATIONS, all.filter(c => c.id !== sessionId));
+    try {
+      supabaseDbService.deleteConversation(sessionId).catch(() => {});
+    } catch (e) {}
   },
 
   getUserMemories(userId: string): ExplicitUserMemory[] {
@@ -733,12 +779,18 @@ export const storageService = {
     };
     all.unshift(newMem);
     setToStorage(STORAGE_KEYS.EXPLICIT_MEMORY, all);
+    try {
+      supabaseDbService.saveExplicitMemory(newMem).catch(() => {});
+    } catch (e) {}
     return newMem;
   },
 
   deleteExplicitMemory(memoryId: string): void {
     const all = getFromStorage<ExplicitUserMemory[]>(STORAGE_KEYS.EXPLICIT_MEMORY, []);
     setToStorage(STORAGE_KEYS.EXPLICIT_MEMORY, all.filter(m => m.id !== memoryId));
+    try {
+      supabaseDbService.deleteExplicitMemory(memoryId).catch(() => {});
+    } catch (e) {}
   },
 
   // CHAKRA Sessions & Wellness Journal
@@ -751,6 +803,9 @@ export const storageService = {
     const all = getFromStorage<ChakraSession[]>(STORAGE_KEYS.CHAKRA_SESSIONS, []);
     all.unshift(session);
     setToStorage(STORAGE_KEYS.CHAKRA_SESSIONS, all);
+    try {
+      supabaseDbService.saveChakraSession(session).catch(() => {});
+    } catch (e) {}
     this.addCredits(session.userId, 15, `Completed Chakra Mindfulness Session`);
   },
 
@@ -763,11 +818,17 @@ export const storageService = {
     const all = getFromStorage<WellnessJournalEntry[]>(STORAGE_KEYS.WELLNESS_JOURNAL, []);
     all.unshift(entry);
     setToStorage(STORAGE_KEYS.WELLNESS_JOURNAL, all);
+    try {
+      supabaseDbService.saveWellnessEntry(entry).catch(() => {});
+    } catch (e) {}
   },
 
   deleteWellnessEntry(entryId: string): void {
     const all = getFromStorage<WellnessJournalEntry[]>(STORAGE_KEYS.WELLNESS_JOURNAL, []);
     setToStorage(STORAGE_KEYS.WELLNESS_JOURNAL, all.filter(w => w.id !== entryId));
+    try {
+      supabaseDbService.deleteWellnessEntry(entryId).catch(() => {});
+    } catch (e) {}
   },
 
   // Roadmaps
@@ -809,6 +870,9 @@ export const storageService = {
       all.unshift(draft);
     }
     setToStorage(STORAGE_KEYS.ADMIN_DRAFTS, all);
+    try {
+      supabaseDbService.saveContentDraft(draft).catch(() => {});
+    } catch (e) {}
   },
 
   // Audit Logs
@@ -828,11 +892,80 @@ export const storageService = {
       resourceType,
       resourceId,
       details,
-      ipAddress: '127.0.0.1',
+      ipAddress: 'client',
     };
     all.unshift(entry);
     if (all.length > 500) all.pop();
     setToStorage(STORAGE_KEYS.AUDIT_LOGS, all);
+    try {
+      supabaseDbService.recordAuditLog(entry).catch(() => {});
+    } catch (e) {}
+  },
+
+  // Hydrate all user-owned records from Supabase into local cache
+  async hydrateFromCloud(userId: string): Promise<boolean> {
+    if (!supabaseDbService.isConfigured() || !userId) return false;
+    try {
+      const [data, bundle] = await Promise.all([
+        supabaseDbService.hydrateAllUserData(userId),
+        supabaseDbService.getProfileBundle(userId),
+      ]);
+      if (!data) return false;
+
+      if (data.profile) {
+        const profiles = getFromStorage<Record<string, UserProfile>>(STORAGE_KEYS.PROFILES, {});
+        if (data.preferences) {
+          data.profile.languagePreferences = data.preferences;
+        }
+        profiles[userId] = data.profile;
+        setToStorage(STORAGE_KEYS.PROFILES, profiles);
+      }
+
+      if (bundle.parentalConsent || bundle.consentRecords || data.preferences) {
+        const accounts = this.getAccounts();
+        const accIdx = accounts.findIndex(a => a.id === userId);
+        if (accIdx !== -1) {
+          if (bundle.parentalConsent) {
+            accounts[accIdx].parentalConsent = bundle.parentalConsent;
+          }
+          if (bundle.consentRecords) {
+            accounts[accIdx].consentRecords = bundle.consentRecords;
+          }
+          if (data.preferences) {
+            accounts[accIdx].languagePreferences = data.preferences;
+          }
+          setToStorage(STORAGE_KEYS.ACCOUNTS, accounts);
+        }
+      }
+
+      if (data.progress) {
+        const allProgress = getFromStorage<Record<string, UserProgress>>(STORAGE_KEYS.PROGRESS, {});
+        allProgress[userId] = data.progress;
+        setToStorage(STORAGE_KEYS.PROGRESS, allProgress);
+      }
+
+      const replaceForUser = <T extends { userId: string }>(key: string, items: T[]) => {
+        if (!items || items.length === 0) return;
+        const others = getFromStorage<T[]>(key, []).filter(item => item.userId !== userId);
+        setToStorage(key, [...items, ...others]);
+      };
+
+      replaceForUser(STORAGE_KEYS.ROADMAPS, data.roadmaps);
+      replaceForUser(STORAGE_KEYS.NOTES, data.notes);
+      replaceForUser(STORAGE_KEYS.BOOKMARKS, data.bookmarks);
+      replaceForUser(STORAGE_KEYS.CALENDAR, data.calendarEvents);
+      replaceForUser(STORAGE_KEYS.HABITS, data.habits);
+      replaceForUser(STORAGE_KEYS.CREDITS, data.creditsHistory);
+      replaceForUser(STORAGE_KEYS.RAVANA_MIND, data.ravanaMind);
+      replaceForUser(STORAGE_KEYS.CHAKRA_SESSIONS, data.chakraSessions);
+      replaceForUser(STORAGE_KEYS.WELLNESS_JOURNAL, data.wellnessEntries);
+      replaceForUser(STORAGE_KEYS.CONVERSATIONS, data.conversations);
+      replaceForUser(STORAGE_KEYS.EXPLICIT_MEMORY, data.memories);
+
+      return true;
+    } catch {
+      return false;
+    }
   },
 
   // Full Data Export with Formula Injection Sanitization
@@ -904,5 +1037,11 @@ export const storageService = {
     if (this.getActiveUser()?.id === userId) {
       this.setActiveSession(null);
     }
+
+    // Best-effort cloud data & file deletion (auth.users removal requires a server-side Edge Function)
+    try {
+      supabaseStorageService.deleteAllUserFiles(userId).catch(() => {});
+      supabaseDbService.deleteUserData(userId).catch(() => {});
+    } catch (e) {}
   }
 };

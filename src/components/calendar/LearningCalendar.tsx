@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { storageService } from '../../services/storageService';
+import { supabaseDbService } from '../../services/supabaseDbService';
 import { CalendarEvent, UserAccount } from '../../types';
-import { Calendar as CalendarIcon, CheckCircle2, Circle, Clock, Plus, RotateCcw, AlertCircle, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Calendar as CalendarIcon, CheckCircle2, Circle, Clock, Plus, RotateCcw, AlertCircle, Trash2, Check, Loader2 } from 'lucide-react';
 
 interface LearningCalendarProps {
   user: UserAccount;
@@ -20,50 +21,113 @@ export const LearningCalendar: React.FC<LearningCalendarProps> = ({
   const [newDate, setNewDate] = useState(new Date().toISOString().split('T')[0]);
   const [newTime, setNewTime] = useState('18:00');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const showNotice = (type: 'success' | 'error', text: string) => {
+    setNotice({ type, text });
+    setTimeout(() => setNotice(null), 3500);
+  };
 
   useEffect(() => {
-    setEvents(storageService.getCalendarEvents(user.id));
+    let active = true;
+    const load = async () => {
+      if (supabaseDbService.isConfigured()) {
+        setLoading(true);
+        const cloudEvents = await supabaseDbService.getCalendarEvents(user.id);
+        if (active) {
+          setEvents(cloudEvents.length > 0 ? cloudEvents : storageService.getCalendarEvents(user.id));
+          setLoading(false);
+        }
+      } else {
+        setEvents(storageService.getCalendarEvents(user.id));
+      }
+    };
+    load();
+    return () => { active = false; };
   }, [user.id]);
 
-  const handleCreateEvent = (e: React.FormEvent) => {
+  const handleCreateEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
 
     const event: CalendarEvent = {
       id: 'cal_' + Date.now(),
       userId: user.id,
-      title: newTitle,
+      title: newTitle.trim(),
       type: newType,
       date: newDate,
       time: newTime,
       isCompleted: false,
     };
 
+    setSaving(true);
+    if (supabaseDbService.isConfigured()) {
+      const ok = await supabaseDbService.upsertCalendarEvent(event);
+      if (!ok) {
+        setSaving(false);
+        showNotice('error', 'Could not save session to Supabase. Please retry.');
+        return;
+      }
+    }
     storageService.createCalendarEvent(event);
-    setEvents([...events, event]);
+    setEvents((prev) => [...prev, event]);
     setNewTitle('');
     setShowAddModal(false);
+    setSaving(false);
+    showNotice('success', 'Session scheduled.');
   };
 
-  const handleToggleComplete = (eventId: string, current: boolean) => {
+  const handleToggleComplete = async (eventId: string, current: boolean) => {
+    const target = events.find((ev) => ev.id === eventId);
+    if (!target) return;
+    const updated = { ...target, isCompleted: !current };
+    if (supabaseDbService.isConfigured()) {
+      const ok = await supabaseDbService.upsertCalendarEvent(updated);
+      if (!ok) {
+        showNotice('error', 'Failed to update session status.');
+        return;
+      }
+    }
     storageService.updateCalendarEvent(eventId, { isCompleted: !current });
-    setEvents(events.map(ev => ev.id === eventId ? { ...ev, isCompleted: !current } : ev));
+    setEvents((prev) => prev.map((ev) => (ev.id === eventId ? updated : ev)));
     if (!current) {
       storageService.addCredits(user.id, 15, 'Completed Scheduled Study Session');
     }
   };
 
-  const handleReschedule = (eventId: string) => {
+  const handleReschedule = async (eventId: string) => {
+    const target = events.find((ev) => ev.id === eventId);
+    if (!target) return;
     const tomorrow = new Date();
     tomorrow.setDate(tomorrow.getDate() + 1);
     const tomorrowStr = tomorrow.toISOString().split('T')[0];
+    const updated = { ...target, date: tomorrowStr, isMissed: false };
 
-    storageService.updateCalendarEvent(eventId, {
-      date: tomorrowStr,
-      isMissed: false,
-    });
+    if (supabaseDbService.isConfigured()) {
+      const ok = await supabaseDbService.upsertCalendarEvent(updated);
+      if (!ok) {
+        showNotice('error', 'Failed to reschedule session.');
+        return;
+      }
+    }
+    storageService.updateCalendarEvent(eventId, { date: tomorrowStr, isMissed: false });
+    setEvents((prev) => prev.map((ev) => (ev.id === eventId ? updated : ev)));
+    showNotice('success', `Rescheduled to ${tomorrowStr}.`);
+  };
 
-    setEvents(events.map(ev => ev.id === eventId ? { ...ev, date: tomorrowStr, isMissed: false } : ev));
+  const handleDeleteEvent = async (eventId: string) => {
+    if (supabaseDbService.isConfigured()) {
+      const ok = await supabaseDbService.deleteCalendarEvent(eventId);
+      if (!ok) {
+        showNotice('error', 'Failed to delete session from Supabase.');
+        return;
+      }
+    }
+    storageService.deleteCalendarEvent(eventId);
+    setEvents((prev) => prev.filter((ev) => ev.id !== eventId));
+    showNotice('success', 'Session removed.');
   };
 
   const today = new Date().toISOString().split('T')[0];
@@ -103,6 +167,17 @@ export const LearningCalendar: React.FC<LearningCalendarProps> = ({
             </button>
           </div>
         </div>
+
+        {notice && (
+          <div className={`p-3 rounded-lg text-xs flex items-center gap-2 border ${
+            notice.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+          }`}>
+            {notice.type === 'success' ? <Check className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+            <span>{notice.text}</span>
+          </div>
+        )}
 
         {/* Schedule Creation Modal */}
         {showAddModal && (
@@ -174,9 +249,10 @@ export const LearningCalendar: React.FC<LearningCalendarProps> = ({
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 bg-violet-600 hover:bg-violet-500 text-xs font-semibold text-white rounded-lg"
+                    disabled={saving}
+                    className="px-5 py-2 bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-xs font-semibold text-white rounded-lg"
                   >
-                    Add to Schedule
+                    {saving ? 'Saving...' : 'Add to Schedule'}
                   </button>
                 </div>
               </form>
@@ -193,7 +269,12 @@ export const LearningCalendar: React.FC<LearningCalendarProps> = ({
             <span className="text-xs text-slate-400 font-mono">Today: {today}</span>
           </div>
 
-          {events.length === 0 ? (
+          {loading ? (
+            <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/[0.06] text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin" />
+              <span>Loading scheduled sessions...</span>
+            </div>
+          ) : events.length === 0 ? (
             <div className="p-8 rounded-2xl bg-white/[0.02] border border-white/[0.06] text-center space-y-3">
               <p className="text-slate-400 text-sm">No scheduled sessions. Click "Schedule Session" to plan your week.</p>
             </div>
@@ -276,6 +357,15 @@ export const LearningCalendar: React.FC<LearningCalendarProps> = ({
                           Open Lesson
                         </button>
                       )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteEvent(ev.id)}
+                        title="Delete session"
+                        className="p-1.5 bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 rounded-lg transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 );

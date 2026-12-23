@@ -1,7 +1,17 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { aiService } from '../../services/aiService';
+import { storageService } from '../../services/storageService';
 import { SUPPORTED_LANGUAGES } from '../../data/languages';
-import { ExplanationLevel, LanguageCode, RoadmapStage, UserAccount, UserProfile, UserProgress } from '../../types';
+import {
+  ConversationMessage,
+  ConversationSession,
+  ExplanationLevel,
+  LanguageCode,
+  RoadmapStage,
+  UserAccount,
+  UserProfile,
+  UserProgress,
+} from '../../types';
 import { 
   Sparkles, 
   X, 
@@ -64,6 +74,10 @@ export const DasasuryaMentorModal: React.FC<DasasuryaMentorModalProps> = ({
     language: string;
     timestamp: string;
   }[]>([]);
+  const [askError, setAskError] = useState<string | null>(null);
+  const sessionIdRef = useRef<string>(`conv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+  const sessionCreatedAtRef = useRef<string>(new Date().toISOString());
+  const sessionMessagesRef = useRef<ConversationMessage[]>([]);
 
   // Roadmap Planner States
   const [roadmapGoal, setRoadmapGoal] = useState('');
@@ -79,13 +93,15 @@ export const DasasuryaMentorModal: React.FC<DasasuryaMentorModalProps> = ({
     if (!question.trim() && !codeSnippet.trim()) return;
 
     setLoading(true);
+    setAskError(null);
     setSocraticLevel(targetLevel);
 
+    const promptText = question.trim() || 'Please diagnose and guide my understanding of this code snippet/concept.';
     const userContextSummary = `User ${profile?.fullName || user.fullName}, Goals: ${profile?.learningGoals || 'General Mastery'}, Active Head: ${context?.currentHead || 'Knowledge & Logic'}, Age: ${user.age || 18}`;
 
     try {
       const result = await aiService.getSocraticGuidance({
-        question: question || 'Please diagnose and guide my understanding of this code snippet/concept.',
+        question: promptText,
         concept: context?.concept,
         socraticLevel: targetLevel,
         currentHead: context?.currentHead,
@@ -97,6 +113,38 @@ export const DasasuryaMentorModal: React.FC<DasasuryaMentorModalProps> = ({
         age: user.age || 18,
       });
 
+      const nowIso = new Date().toISOString();
+      const userMsg: ConversationMessage = {
+        id: `msg_u_${Date.now()}`,
+        role: 'user',
+        content: codeSnippet.trim() ? `${promptText}\n\n\`\`\`\n${codeSnippet.trim()}\n\`\`\`` : promptText,
+        mode: 'learning',
+        timestamp: nowIso,
+        socraticLevel: targetLevel,
+      };
+      const assistantMsg: ConversationMessage = {
+        id: `msg_a_${Date.now() + 1}`,
+        role: 'assistant',
+        content: result.response,
+        mode: 'learning',
+        timestamp: nowIso,
+        socraticLevel: targetLevel,
+        sources: result.source ? [result.source] : undefined,
+      };
+
+      sessionMessagesRef.current = [...sessionMessagesRef.current, userMsg, assistantMsg];
+      const sessionTitle = (context?.concept || promptText).slice(0, 72);
+      const sessionRecord: ConversationSession = {
+        id: sessionIdRef.current,
+        userId: user.id,
+        title: sessionTitle || 'Socratic Mentoring Session',
+        mode: 'learning',
+        messages: sessionMessagesRef.current,
+        createdAt: sessionCreatedAtRef.current,
+        updatedAt: nowIso,
+      };
+      storageService.saveConversation(sessionRecord);
+
       setResponses(prev => [
         {
           level: targetLevel,
@@ -107,8 +155,9 @@ export const DasasuryaMentorModal: React.FC<DasasuryaMentorModalProps> = ({
         },
         ...prev,
       ]);
-    } catch (e) {
+    } catch (e: any) {
       console.error('Socratic error', e);
+      setAskError(e?.message || 'Unable to reach mentor right now. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -283,6 +332,11 @@ export const DasasuryaMentorModal: React.FC<DasasuryaMentorModalProps> = ({
           <>
             {/* Responses Display Area */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+              {askError && (
+                <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                  {askError}
+                </div>
+              )}
               {responses.length === 0 ? (
                 <div className="text-center py-10 space-y-3">
                   <div className="w-12 h-12 rounded-full bg-violet-950/50 border border-violet-500/30 mx-auto flex items-center justify-center text-amber-300">

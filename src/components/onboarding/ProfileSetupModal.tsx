@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { HEAD_PILLARS } from '../../data/curriculum';
 import { storageService } from '../../services/storageService';
+import { supabaseDbService } from '../../services/supabaseDbService';
 import { HeadId, UserAccount, UserProfile } from '../../types';
-import { Check, Sparkles, User, Target, Clock, Briefcase } from 'lucide-react';
+import { Check, Sparkles, User, Target, Clock, Briefcase, AlertCircle } from 'lucide-react';
 
 interface ProfileSetupModalProps {
   user: UserAccount;
@@ -27,6 +28,8 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
   const [skillLevel, setSkillLevel] = useState<'Foundational' | 'Practitioner' | 'Advanced Architect'>('Foundational');
   const [occupation, setOccupation] = useState('');
   const [schedule, setSchedule] = useState<'15 mins/day' | '30 mins/day' | '1 hour/day' | 'Deep Weekend Immersion'>('30 mins/day');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
@@ -40,7 +43,8 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
     }
   };
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
+    setError(null);
     const avatarUrl = `https://api.dicebear.com/7.x/shapes/svg?seed=${encodeURIComponent(avatarSeed)}`;
     const interestNames = selectedHeads.map(hId => {
       const p = HEAD_PILLARS.find(hp => hp.id === hId);
@@ -48,7 +52,7 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
     });
 
     const updatedProfile: UserProfile = {
-      id: 'prof_' + user.id,
+      id: user.id,
       userId: user.id,
       fullName: user.fullName,
       username: user.username,
@@ -74,8 +78,19 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
       updatedAt: new Date().toISOString(),
     };
 
+    setSaving(true);
+    if (supabaseDbService.isConfigured()) {
+      const ok = await supabaseDbService.upsertProfile(updatedProfile);
+      if (!ok) {
+        setSaving(false);
+        setError('Could not save your profile to Supabase. Please check your connection and try again.');
+        return;
+      }
+    }
+
     storageService.saveProfile(updatedProfile);
     storageService.addCredits(user.id, 50, 'Completed Personal Life Architecture Profile');
+    setSaving(false);
     onComplete(updatedProfile);
   };
 
@@ -291,6 +306,13 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
               </p>
             </div>
 
+            {error && (
+              <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
             <div className="flex justify-between pt-4">
               <button
                 type="button"
@@ -301,10 +323,11 @@ export const ProfileSetupModal: React.FC<ProfileSetupModalProps> = ({
               </button>
               <button
                 type="button"
+                disabled={saving}
                 onClick={handleFinish}
-                className="px-6 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 text-white text-xs font-semibold shadow-md transition-all"
+                className="px-6 py-2 rounded-lg bg-gradient-to-r from-violet-600 to-cyan-600 hover:from-violet-500 hover:to-cyan-500 disabled:opacity-50 text-white text-xs font-semibold shadow-md transition-all"
               >
-                Enter Sanctuary Dashboard
+                {saving ? 'Saving Profile...' : 'Enter Sanctuary Dashboard'}
               </button>
             </div>
           </div>

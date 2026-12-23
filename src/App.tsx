@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { storageService } from './services/storageService';
 import { supabaseAuthService } from './services/supabaseAuthService';
 import { supabaseDbService } from './services/supabaseDbService';
+import { supabaseRealtimeService } from './services/supabaseRealtimeService';
 import { Bookmark, UserAccount, UserNote, UserProfile, UserProgress } from './types';
 
 // Layout & Public Components
@@ -49,6 +50,11 @@ export default function App() {
   // Modals
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'register'>('signin');
+  const [authRecoveryMode, setAuthRecoveryMode] = useState(false);
+  const [authModalNotice, setAuthModalNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [authVerifyEmail, setAuthVerifyEmail] = useState<string | null>(null);
+  const [authShowVerifyView, setAuthShowVerifyView] = useState(false);
+  const [authBanner, setAuthBanner] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [dasasuryaOpen, setDasasuryaOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -61,71 +67,140 @@ export default function App() {
   const [dailyBriefOpen, setDailyBriefOpen] = useState(false);
   const [adminConsoleOpen, setAdminConsoleOpen] = useState(false);
 
-  // Load existing session on mount with Supabase synchronization
+  // Derived strict verification gate (unverified accounts can never access protected features)
+  const isVerifiedUser = Boolean(currentUser && currentUser.isVerified);
+
+  // Load existing session on mount with Supabase email verification callback & server-side status check
   useEffect(() => {
+    const hydrateVerifiedUser = async (supUser: any, showVerifiedBanner: boolean = false) => {
+      if (!supabaseAuthService.isUserVerified(supUser)) {
+        await supabaseAuthService.signOut();
+        setCurrentUser(null);
+        setCurrentProfile(null);
+        setActiveView('home');
+        setAuthVerifyEmail(supUser?.email || null);
+        setAuthShowVerifyView(true);
+        setAuthModalNotice({
+          type: 'error',
+          text: 'Please verify your email address before accessing protected DASASURYA features.',
+        });
+        setAuthModalOpen(true);
+        return false;
+      }
+
+      const cloudProfile = await supabaseDbService.getProfile(supUser.id);
+      await storageService.hydrateFromCloud(supUser.id);
+
+      let account = storageService.getAccounts().find(a =>
+        a.id === supUser.id ||
+        (supUser.email && a.email.toLowerCase() === supUser.email.toLowerCase())
+      );
+
+      if (!account) {
+        const meta = supUser.user_metadata || {};
+        account = {
+          id: supUser.id,
+          fullName: cloudProfile?.fullName || meta.full_name || 'Learner',
+          username: cloudProfile?.username || meta.username || supUser.email?.split('@')[0] || 'learner',
+          email: supUser.email || '',
+          phone: supUser.phone || meta.phone,
+          verificationChannel: supUser.phone && !supUser.email ? 'phone' : 'email',
+          isVerified: true,
+          verifiedAt: supUser.email_confirmed_at || supUser.phone_confirmed_at || new Date().toISOString(),
+          dateOfBirth: cloudProfile?.dateOfBirth || meta.date_of_birth || '2000-01-01',
+          age: cloudProfile?.age || 20,
+          isUnder12: Boolean(cloudProfile?.isUnder12),
+          isMinor: (cloudProfile?.age || 20) < 18,
+          passwordHash: '',
+          role: (cloudProfile?.role as any) || 'learner',
+          consentRecords: [],
+          languagePreferences: cloudProfile?.languagePreferences || {
+            interfaceLanguage: 'en',
+            responseLanguage: 'en',
+            learningLanguage: 'en',
+          },
+          createdAt: supUser.created_at || new Date().toISOString(),
+        };
+        storageService.saveAccount(account);
+      } else {
+        account.id = supUser.id;
+        account.passwordHash = '';
+        account.isVerified = true;
+        account.verifiedAt = supUser.email_confirmed_at || supUser.phone_confirmed_at || account.verifiedAt || new Date().toISOString();
+        storageService.saveAccount(account);
+      }
+
+      storageService.setActiveSession(account.id);
+      setCurrentUser(account);
+      setCurrentProfile(cloudProfile || storageService.getProfile(account.id));
+      refreshUserData(account.id);
+      setAuthModalOpen(false);
+      setAuthShowVerifyView(false);
+      setAuthRecoveryMode(false);
+
+      if (showVerifiedBanner) {
+        setAuthBanner({
+          type: 'success',
+          text: 'Your email has been verified! Welcome to your DASASURYA dashboard.',
+        });
+        setTimeout(() => setAuthBanner(null), 6000);
+      }
+
+      setActiveView('dashboard');
+      return true;
+    };
+
     async function initSession() {
-      // 1. Check Supabase authenticated session
+      // 1. Check Supabase authenticated session and URL verification callbacks
       if (supabaseAuthService.isConfigured()) {
         try {
+          const callbackResult = await supabaseAuthService.handleAuthRedirectCallback();
+
+          if (callbackResult.kind === 'error') {
+            setAuthMode('signin');
+            setAuthShowVerifyView(true);
+            setAuthVerifyEmail(callbackResult.email || null);
+            setAuthModalNotice({
+              type: 'error',
+              text: callbackResult.message || 'Verification link is invalid or has expired. Please request a new email below.',
+            });
+            setAuthModalOpen(true);
+            return;
+          }
+
+          if (callbackResult.kind === 'recovery') {
+            setAuthRecoveryMode(true);
+            setAuthShowVerifyView(false);
+            setAuthModalNotice({
+              type: 'info',
+              text: callbackResult.message || 'Recovery link verified. Please set a new password.',
+            });
+            setAuthModalOpen(true);
+            return;
+          }
+
+          if (callbackResult.kind === 'email_verified' && callbackResult.user) {
+            await hydrateVerifiedUser(callbackResult.user, true);
+            return;
+          }
+
+          // No URL callback — validate any persisted session directly against Supabase Auth server
           const { session } = await supabaseAuthService.getSession();
           if (session?.user) {
-            const supUser = session.user;
-            const cloudProfile = await supabaseDbService.getProfile(supUser.id);
-            const cloudProgress = await supabaseDbService.getProgress(supUser.id);
-
-            let account = storageService.getAccounts().find(a => 
-              a.id === supUser.id || 
-              (supUser.email && a.email.toLowerCase() === supUser.email.toLowerCase())
-            );
-
-            if (!account) {
-              const meta = supUser.user_metadata || {};
-              account = {
-                id: supUser.id,
-                fullName: cloudProfile?.fullName || meta.full_name || 'Learner',
-                username: cloudProfile?.username || meta.username || supUser.email?.split('@')[0] || 'learner',
-                email: supUser.email || '',
-                phone: supUser.phone || meta.phone,
-                verificationChannel: supUser.phone ? 'phone' : 'email',
-                isVerified: true,
-                verifiedAt: supUser.confirmed_at || new Date().toISOString(),
-                dateOfBirth: cloudProfile?.dateOfBirth || meta.date_of_birth || '2000-01-01',
-                age: cloudProfile?.age || 20,
-                isUnder12: Boolean(cloudProfile?.isUnder12),
-                isMinor: (cloudProfile?.age || 20) < 18,
-                passwordHash: '',
-                role: (cloudProfile?.role as any) || 'learner',
-                consentRecords: [],
-                languagePreferences: cloudProfile?.languagePreferences || {
-                  interfaceLanguage: 'en',
-                  responseLanguage: 'en',
-                  learningLanguage: 'en',
-                },
-                createdAt: supUser.created_at || new Date().toISOString(),
-              };
-              storageService.saveAccount(account);
-            } else {
-              account.id = supUser.id;
-              storageService.saveAccount(account);
+            const { user: serverUser, error: userErr } = await supabaseAuthService.getUser();
+            if (userErr || !serverUser) {
+              await supabaseAuthService.signOut();
+              return;
             }
-
-            if (cloudProfile) {
-              storageService.saveProfile(cloudProfile);
-            }
-
-            storageService.setActiveSession(account.id);
-            setCurrentUser(account);
-            setCurrentProfile(cloudProfile || storageService.getProfile(account.id));
-            refreshUserData(account.id);
-            setActiveView('dashboard');
-            return;
+            await hydrateVerifiedUser(serverUser, false);
           }
         } catch (e) {
           console.warn('Supabase session initialization note:', e);
         }
+        return;
       }
 
-      // 2. Fallback to local session
+      // 2. Fallback to local session only when Supabase is unconfigured
       const user = storageService.getActiveUser();
       if (user) {
         setCurrentUser(user);
@@ -138,9 +213,17 @@ export default function App() {
 
     initSession();
 
-    // Subscribe to auth state transitions
+    // Subscribe to auth state transitions (SIGNED_IN, SIGNED_OUT, PASSWORD_RECOVERY, USER_UPDATED)
     const { data: authListener } = supabaseAuthService.onAuthStateChange(async (event, session) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthRecoveryMode(true);
+        setAuthShowVerifyView(false);
+        setAuthModalOpen(true);
+        return;
+      }
+
       if (event === 'SIGNED_OUT') {
+        supabaseRealtimeService.unsubscribe();
         storageService.signOut();
         setCurrentUser(null);
         setCurrentProfile(null);
@@ -149,13 +232,41 @@ export default function App() {
         setNotes([]);
         setCredits(0);
         setActiveView('home');
+      } else if (event === 'SIGNED_IN' && session?.user) {
+        // Confirm real server-side email verification status before granting access
+        const { user: serverUser } = await supabaseAuthService.getUser();
+        if (serverUser && supabaseAuthService.isUserVerified(serverUser)) {
+          await hydrateVerifiedUser(serverUser, false);
+        }
+      } else if (event === 'USER_UPDATED' && session?.user) {
+        const cloudProfile = await supabaseDbService.getProfile(session.user.id);
+        if (cloudProfile) {
+          setCurrentProfile(cloudProfile);
+        }
       }
     });
 
     return () => {
       authListener?.subscription?.unsubscribe();
+      supabaseRealtimeService.unsubscribe();
     };
   }, []);
+
+  // Subscribe to Supabase Realtime updates while signed in
+  useEffect(() => {
+    if (!currentUser?.id || !supabaseRealtimeService.isConfigured()) return;
+
+    const unsubscribe = supabaseRealtimeService.subscribeToUserUpdates(currentUser.id, {
+      onDataChange: async () => {
+        await storageService.hydrateFromCloud(currentUser.id);
+        refreshUserData(currentUser.id);
+      },
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [currentUser?.id]);
 
   const refreshUserData = (userId: string) => {
     const prog = storageService.getProgress(userId);
@@ -166,12 +277,28 @@ export default function App() {
     setCredits(creds.total);
   };
 
-  const handleAuthSuccess = (user: UserAccount, isNewRegistration: boolean) => {
+  const handleAuthSuccess = async (user: UserAccount, isNewRegistration: boolean) => {
+    if (supabaseAuthService.isConfigured() && !user.isVerified) {
+      setAuthVerifyEmail(user.email || null);
+      setAuthShowVerifyView(true);
+      setAuthModalNotice({
+        type: 'error',
+        text: 'Please verify your email address before accessing DASASURYA.',
+      });
+      setAuthModalOpen(true);
+      return;
+    }
+
     setCurrentUser(user);
+    if (supabaseAuthService.isConfigured() && !isNewRegistration) {
+      await storageService.hydrateFromCloud(user.id);
+    }
     const prof = storageService.getProfile(user.id);
     setCurrentProfile(prof);
     refreshUserData(user.id);
     setAuthModalOpen(false);
+    setAuthRecoveryMode(false);
+    setAuthShowVerifyView(false);
 
     if (isNewRegistration) {
       setOnboardingOpen(true);
@@ -191,7 +318,14 @@ export default function App() {
     setBookmarks([]);
     setNotes([]);
     setCredits(0);
+    setAuthShowVerifyView(false);
+    setAuthVerifyEmail(null);
     setActiveView('home');
+    setAuthBanner({
+      type: 'info',
+      text: 'You have been signed out securely.',
+    });
+    setTimeout(() => setAuthBanner(null), 4000);
   };
 
   const handleOpenChapter = (chapterId: string) => {
@@ -215,56 +349,96 @@ export default function App() {
       {/* 3-Zone Navigation Header */}
       {activeView !== 'reader' && (
         <Navbar
-          user={currentUser}
-          profile={currentProfile}
+          user={isVerifiedUser ? currentUser : null}
+          profile={isVerifiedUser ? currentProfile : null}
           credits={credits}
           activeView={activeView}
           onNavigate={(view) => {
             const publicViews = ['home', 'tenheads', 'methodology', 'faq'];
-            if (!currentUser && !publicViews.includes(view)) {
+            if (!isVerifiedUser && !publicViews.includes(view)) {
+              setAuthShowVerifyView(false);
               setAuthMode('signin');
               setAuthModalOpen(true);
               return;
             }
-            if (view === 'home' && currentUser) {
+            if (view === 'home' && isVerifiedUser) {
               setActiveView('dashboard');
             } else {
               setActiveView(view);
             }
           }}
           onOpenAuth={(mode) => {
+            setAuthRecoveryMode(false);
+            setAuthShowVerifyView(false);
             setAuthMode(mode);
             setAuthModalOpen(true);
           }}
           onSignOut={handleSignOut}
           onOpenDailyBrief={() => setDailyBriefOpen(true)}
           onOpenDasasurya={() => {
+            if (!isVerifiedUser) {
+              setAuthMode('signin');
+              setAuthModalOpen(true);
+              return;
+            }
             setDasasuryaContext(undefined);
             setDasasuryaOpen(true);
           }}
-          onOpenSettings={() => setSettingsModalOpen(true)}
+          onOpenSettings={() => {
+            if (!isVerifiedUser) {
+              setAuthMode('signin');
+              setAuthModalOpen(true);
+              return;
+            }
+            setSettingsModalOpen(true);
+          }}
         />
+      )}
+
+      {/* Auth Status Banner (Email verified / Sign out confirmation / Errors) */}
+      {authBanner && (
+        <div className={`px-4 py-2.5 text-xs border-b flex items-center justify-between gap-3 ${
+          authBanner.type === 'success'
+            ? 'bg-emerald-950/70 border-emerald-500/30 text-emerald-200'
+            : authBanner.type === 'error'
+            ? 'bg-rose-950/70 border-rose-500/30 text-rose-200'
+            : 'bg-violet-950/70 border-violet-500/30 text-violet-200'
+        }`}>
+          <span className="max-w-5xl mx-auto flex-1 text-center font-medium">{authBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setAuthBanner(null)}
+            className="text-slate-300 hover:text-white px-1.5"
+            aria-label="Dismiss message"
+          >
+            ✕
+          </button>
+        </div>
       )}
 
       {/* Main View Router */}
       <div className="flex-1 flex flex-col">
         
-        {/* Public Landing Page */}
-        {(activeView === 'home' || activeView === 'tenheads' || activeView === 'methodology' || activeView === 'faq') && !currentUser && (
+        {/* Public Landing Page (also guards any protected view when unauthenticated or unverified) */}
+        {!isVerifiedUser && (
           <LandingPage
             onOpenAuth={(mode) => {
+              setAuthRecoveryMode(false);
+              setAuthShowVerifyView(false);
               setAuthMode(mode);
               setAuthModalOpen(true);
             }}
             onExploreHead={(headId) => {
+              setAuthRecoveryMode(false);
+              setAuthShowVerifyView(false);
               setAuthMode('register');
               setAuthModalOpen(true);
             }}
           />
         )}
 
-        {/* Authenticated Dashboard */}
-        {activeView === 'dashboard' && currentUser && userProgress && (
+        {/* Authenticated & Verified Dashboard */}
+        {activeView === 'dashboard' && isVerifiedUser && currentUser && userProgress && (
           <PersonalDashboard
             user={currentUser}
             profile={currentProfile}
@@ -282,128 +456,133 @@ export default function App() {
           />
         )}
 
-        {/* Curriculum Explorer */}
-        {activeView === 'learn' && currentUser && (
-          <CurriculumExplorer
-            user={currentUser}
-            onSelectChapter={handleOpenChapter}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+        {/* Authenticated & Verified Protected Views */}
+        {isVerifiedUser && currentUser && (
+          <>
+            {/* Curriculum Explorer */}
+            {activeView === 'learn' && (
+              <CurriculumExplorer
+                user={currentUser}
+                onSelectChapter={handleOpenChapter}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Book-Style Digital Reader (THE CORE FEATURE) */}
-        {activeView === 'reader' && currentUser && (
-          <TextbookReader
-            initialChapterId={activeChapterId}
-            user={currentUser}
-            onOpenDasasuryaWithContext={handleOpenDasasuryaWithContext}
-            onNavigateBack={() => {
-              refreshUserData(currentUser.id);
-              setActiveView('dashboard');
-            }}
-          />
-        )}
+            {/* Book-Style Digital Reader (THE CORE FEATURE) */}
+            {activeView === 'reader' && (
+              <TextbookReader
+                initialChapterId={activeChapterId}
+                user={currentUser}
+                onOpenDasasuryaWithContext={handleOpenDasasuryaWithContext}
+                onNavigateBack={() => {
+                  refreshUserData(currentUser.id);
+                  setActiveView('dashboard');
+                }}
+              />
+            )}
 
-        {/* My Day (Calm Sustainable Architecture) */}
-        {activeView === 'myday' && currentUser && userProgress && (
-          <MyDayArchitecture
-            user={currentUser}
-            profile={currentProfile}
-            progress={userProgress}
-            onOpenChapter={handleOpenChapter}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* My Day (Calm Sustainable Architecture) */}
+            {activeView === 'myday' && userProgress && (
+              <MyDayArchitecture
+                user={currentUser}
+                profile={currentProfile}
+                progress={userProgress}
+                onOpenChapter={handleOpenChapter}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Ravana Mind (Multi-Perspective Analytical Matrix) */}
-        {activeView === 'ravanamind' && currentUser && (
-          <RavanaMindEngine
-            user={currentUser}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* Ravana Mind (Multi-Perspective Analytical Matrix) */}
+            {activeView === 'ravanamind' && (
+              <RavanaMindEngine
+                user={currentUser}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Mastery Roadmap */}
-        {activeView === 'roadmap' && currentUser && userProgress && (
-          <MasteryRoadmap
-            user={currentUser}
-            profile={currentProfile}
-            progress={userProgress}
-            onSelectChapter={handleOpenChapter}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* Mastery Roadmap */}
+            {activeView === 'roadmap' && userProgress && (
+              <MasteryRoadmap
+                user={currentUser}
+                profile={currentProfile}
+                progress={userProgress}
+                onSelectChapter={handleOpenChapter}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Integrated Learning Calendar */}
-        {activeView === 'calendar' && currentUser && (
-          <LearningCalendar
-            user={currentUser}
-            onOpenChapter={handleOpenChapter}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* Integrated Learning Calendar */}
+            {activeView === 'calendar' && (
+              <LearningCalendar
+                user={currentUser}
+                onOpenChapter={handleOpenChapter}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* SAN Credits & Ethical Progression */}
-        {activeView === 'credits' && currentUser && (
-          <SanCreditsView
-            user={currentUser}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* SAN Credits & Ethical Progression */}
+            {activeView === 'credits' && (
+              <SanCreditsView
+                user={currentUser}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* User Profile & Journal */}
-        {activeView === 'profile' && currentUser && currentProfile && userProgress && (
-          <UserProfileView
-            user={currentUser}
-            profile={currentProfile}
-            progress={userProgress}
-            bookmarks={bookmarks}
-            notes={notes}
-            credits={credits}
-            onUpdateProfile={(updated) => {
-              setCurrentProfile(updated);
-              storageService.saveProfile(updated);
-            }}
-            onOpenChapter={handleOpenChapter}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* User Profile & Journal */}
+            {activeView === 'profile' && currentProfile && userProgress && (
+              <UserProfileView
+                user={currentUser}
+                profile={currentProfile}
+                progress={userProgress}
+                bookmarks={bookmarks}
+                notes={notes}
+                credits={credits}
+                onUpdateProfile={(updated) => {
+                  setCurrentProfile(updated);
+                  storageService.saveProfile(updated);
+                }}
+                onOpenChapter={handleOpenChapter}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* CHAKRA Alignment Module (Head 03 & Vitality Centers) */}
-        {activeView === 'chakra' && currentUser && (
-          <ChakraAlignmentModule
-            user={currentUser}
-            profile={currentProfile}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* CHAKRA Alignment Module (Head 03 & Vitality Centers) */}
+            {activeView === 'chakra' && (
+              <ChakraAlignmentModule
+                user={currentUser}
+                profile={currentProfile}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Child Safety & Parental Authorization Controls */}
-        {activeView === 'parental' && currentUser && (
-          <ParentalControlsDashboard
-            user={currentUser}
-            profile={currentProfile}
-            onUpdateUser={(updatedUser) => {
-              setCurrentUser(updatedUser);
-              storageService.saveAccount(updatedUser);
-            }}
-            onAccountDeleted={handleSignOut}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
-        )}
+            {/* Child Safety & Parental Authorization Controls */}
+            {activeView === 'parental' && (
+              <ParentalControlsDashboard
+                user={currentUser}
+                profile={currentProfile}
+                onUpdateUser={(updatedUser) => {
+                  setCurrentUser(updatedUser);
+                  storageService.saveAccount(updatedUser);
+                }}
+                onAccountDeleted={handleSignOut}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
 
-        {/* Security, Privacy & Independent Language Preferences */}
-        {activeView === 'security' && currentUser && (
-          <SecurityPrivacyModule
-            user={currentUser}
-            profile={currentProfile}
-            onUpdateUser={(updatedUser) => {
-              setCurrentUser(updatedUser);
-              storageService.saveAccount(updatedUser);
-            }}
-            onAccountDeleted={handleSignOut}
-            onBackToDashboard={() => setActiveView('dashboard')}
-          />
+            {/* Security, Privacy & Independent Language Preferences */}
+            {activeView === 'security' && (
+              <SecurityPrivacyModule
+                user={currentUser}
+                profile={currentProfile}
+                onUpdateUser={(updatedUser) => {
+                  setCurrentUser(updatedUser);
+                  storageService.saveAccount(updatedUser);
+                }}
+                onAccountDeleted={handleSignOut}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
+          </>
         )}
 
       </div>
@@ -411,22 +590,47 @@ export default function App() {
       {/* Footer (Quiet, ethical notices, discreet curator link) */}
       {activeView !== 'reader' && (
         <Footer
-          onNavigate={(view) => setActiveView(view)}
+          onNavigate={(view) => {
+            const publicViews = ['home', 'tenheads', 'methodology', 'faq'];
+            if (!isVerifiedUser && !publicViews.includes(view)) {
+              setAuthShowVerifyView(false);
+              setAuthMode('signin');
+              setAuthModalOpen(true);
+              return;
+            }
+            setActiveView(view);
+          }}
           onOpenAdmin={() => setAdminConsoleOpen(true)}
         />
       )}
 
-      {/* Auth Modal (Real Registration & Sign In, NO demo buttons) */}
+      {/* Auth Modal (Real Registration, Email Verification, Sign In & Password Recovery) */}
       <AuthModal
         isOpen={authModalOpen}
         mode={authMode}
-        onClose={() => setAuthModalOpen(false)}
+        recoveryMode={authRecoveryMode}
+        initialNotice={authModalNotice}
+        initialVerifyEmail={authVerifyEmail}
+        initialShowVerifyView={authShowVerifyView}
+        onClearInitialNotice={() => setAuthModalNotice(null)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthRecoveryMode(false);
+          setAuthShowVerifyView(false);
+        }}
         onSuccess={handleAuthSuccess}
-        onSwitchMode={(mode) => setAuthMode(mode)}
+        onSwitchMode={(mode) => {
+          setAuthRecoveryMode(false);
+          setAuthShowVerifyView(false);
+          setAuthMode(mode);
+        }}
+        onRecoveryComplete={() => {
+          setAuthRecoveryMode(false);
+        }}
       />
 
       {/* Guided Profile Onboarding Modal */}
-      {currentUser && (
+      {isVerifiedUser && currentUser && (
         <ProfileSetupModal
           user={currentUser}
           isOpen={onboardingOpen}
@@ -440,7 +644,7 @@ export default function App() {
       )}
 
       {/* Dasasurya Socratic Mentor Modal */}
-      {currentUser && userProgress && (
+      {isVerifiedUser && currentUser && userProgress && (
         <DasasuryaMentorModal
           isOpen={dasasuryaOpen}
           onClose={() => setDasasuryaOpen(false)}
@@ -461,12 +665,14 @@ export default function App() {
       {/* Curator Administration Portal (Separated from normal flow) */}
       {adminConsoleOpen && (
         <AdminCurriculumConsole
+          user={isVerifiedUser ? currentUser : null}
+          profile={isVerifiedUser ? currentProfile : null}
           onClose={() => setAdminConsoleOpen(false)}
         />
       )}
 
       {/* Global Language & Preferences Settings Modal */}
-      {currentUser && (
+      {isVerifiedUser && currentUser && (
         <SettingsModal
           isOpen={settingsModalOpen}
           onClose={() => setSettingsModalOpen(false)}
