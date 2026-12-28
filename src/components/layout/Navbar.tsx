@@ -71,6 +71,14 @@ export const Navbar: React.FC<NavbarProps> = ({
                 Dashboard
               </button>
               <button
+                onClick={() => handleNavClick('discovery')}
+                className={`transition-colors whitespace-nowrap hover:text-white ${
+                  activeView === 'discovery' ? 'text-cyan-400 border-b-2 border-cyan-400 pb-1' : 'text-slate-300'
+                }`}
+              >
+                Discover
+              </button>
+              <button
                 onClick={() => handleNavClick('learn')}
                 className={`transition-colors whitespace-nowrap hover:text-white ${
                   activeView === 'learn' || activeView === 'reader' ? 'text-cyan-400 border-b-2 border-cyan-400 pb-1' : 'text-slate-300'
@@ -271,6 +279,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 className="w-full text-left px-3 py-2 rounded-md text-sm text-slate-200 hover:bg-white/5"
               >
                 Dashboard
+              </button>
+              <button
+                onClick={() => handleNavClick('discovery')}
+                className="w-full text-left px-3 py-2 rounded-md text-sm text-cyan-300 hover:bg-white/5 flex items-center gap-2"
+              >
+                <Compass className="w-4 h-4 text-cyan-400" />
+                Learning Discovery & Assessment
               </button>
               <button
                 onClick={() => handleNavClick('learn')}

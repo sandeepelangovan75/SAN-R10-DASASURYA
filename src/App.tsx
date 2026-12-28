@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { storageService } from './services/storageService';
 import { supabaseAuthService } from './services/supabaseAuthService';
 import { supabaseDbService } from './services/supabaseDbService';
@@ -21,6 +21,7 @@ import { TextbookReader } from './components/reader/TextbookReader';
 import { MyDayArchitecture } from './components/myday/MyDayArchitecture';
 import { RavanaMindEngine } from './components/ravanamind/RavanaMindEngine';
 import { MasteryRoadmap } from './components/roadmap/MasteryRoadmap';
+import { LearningDiscoveryView } from './components/discovery/LearningDiscoveryView';
 import { LearningCalendar } from './components/calendar/LearningCalendar';
 import { SanCreditsView } from './components/credits/SanCreditsView';
 import { UserProfileView } from './components/profile/UserProfileView';
@@ -70,9 +71,22 @@ export default function App() {
   // Derived strict verification gate (unverified accounts can never access protected features)
   const isVerifiedUser = Boolean(currentUser && currentUser.isVerified);
 
+  // Refs to prevent concurrent double-hydration and post-unmount timer/state updates
+  const hydratingUserIdRef = useRef<string | null>(null);
+  const authBannerTimerRef = useRef<number | null>(null);
+  const handleClearInitialNotice = useCallback(() => setAuthModalNotice(null), []);
+
   // Load existing session on mount with Supabase email verification callback & server-side status check
   useEffect(() => {
+    let isMounted = true;
+
     const hydrateVerifiedUser = async (supUser: any, showVerifiedBanner: boolean = false) => {
+      if (!isMounted || !supUser) return false;
+      if (hydratingUserIdRef.current === supUser.id) {
+        return false;
+      }
+      hydratingUserIdRef.current = supUser.id;
+      try {
       if (!supabaseAuthService.isUserVerified(supUser)) {
         await supabaseAuthService.signOut();
         setCurrentUser(null);
@@ -134,20 +148,31 @@ export default function App() {
       setCurrentUser(account);
       setCurrentProfile(cloudProfile || storageService.getProfile(account.id));
       refreshUserData(account.id);
-      setAuthModalOpen(false);
-      setAuthShowVerifyView(false);
-      setAuthRecoveryMode(false);
+        if (!isMounted) return false;
+        setAuthModalOpen(false);
+        setAuthShowVerifyView(false);
+        setAuthRecoveryMode(false);
 
-      if (showVerifiedBanner) {
-        setAuthBanner({
-          type: 'success',
-          text: 'Your email has been verified! Welcome to your DASASURYA dashboard.',
-        });
-        setTimeout(() => setAuthBanner(null), 6000);
+        if (showVerifiedBanner) {
+          setAuthBanner({
+            type: 'success',
+            text: 'Your email has been verified! Welcome to your DASASURYA dashboard.',
+          });
+          if (authBannerTimerRef.current) {
+            window.clearTimeout(authBannerTimerRef.current);
+          }
+          authBannerTimerRef.current = window.setTimeout(() => {
+            if (isMounted) setAuthBanner(null);
+          }, 6000);
+        }
+
+        setActiveView('dashboard');
+        return true;
+      } finally {
+        if (hydratingUserIdRef.current === supUser.id) {
+          hydratingUserIdRef.current = null;
+        }
       }
-
-      setActiveView('dashboard');
-      return true;
     };
 
     async function initSession() {
@@ -247,6 +272,11 @@ export default function App() {
     });
 
     return () => {
+      isMounted = false;
+      if (authBannerTimerRef.current) {
+        window.clearTimeout(authBannerTimerRef.current);
+        authBannerTimerRef.current = null;
+      }
       authListener?.subscription?.unsubscribe();
       supabaseRealtimeService.unsubscribe();
     };
@@ -500,6 +530,16 @@ export default function App() {
               />
             )}
 
+            {/* Intelligent Learning Discovery & Personalized Assessment */}
+            {activeView === 'discovery' && (
+              <LearningDiscoveryView
+                user={currentUser}
+                profile={currentProfile}
+                onRoadmapApproved={() => setActiveView('roadmap')}
+                onBackToDashboard={() => setActiveView('dashboard')}
+              />
+            )}
+
             {/* Mastery Roadmap */}
             {activeView === 'roadmap' && userProgress && (
               <MasteryRoadmap
@@ -507,6 +547,7 @@ export default function App() {
                 profile={currentProfile}
                 progress={userProgress}
                 onSelectChapter={handleOpenChapter}
+                onOpenDiscovery={() => setActiveView('discovery')}
                 onBackToDashboard={() => setActiveView('dashboard')}
               />
             )}
@@ -612,7 +653,7 @@ export default function App() {
         initialNotice={authModalNotice}
         initialVerifyEmail={authVerifyEmail}
         initialShowVerifyView={authShowVerifyView}
-        onClearInitialNotice={() => setAuthModalNotice(null)}
+        onClearInitialNotice={handleClearInitialNotice}
         onClose={() => {
           setAuthModalOpen(false);
           setAuthRecoveryMode(false);

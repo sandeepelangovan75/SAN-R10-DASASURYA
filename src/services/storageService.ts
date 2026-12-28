@@ -163,11 +163,8 @@ export const storageService = {
       },
     ];
 
-    // Bootstrap first account or designated developer email as Core Admin
-    let assignedRole: UserRole = user.role || 'learner';
-    if (accounts.length === 0 || cleanEmail.includes('sandeep') || cleanEmail.includes('admin@dasasurya')) {
-      assignedRole = 'core_admin';
-    }
+    // Local cache defaults strictly to learner; authoritative roles come from Supabase profiles.role
+    const assignedRole: UserRole = user.role || 'learner';
 
     const newUser: UserAccount = {
       id: 'usr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
@@ -182,7 +179,7 @@ export const storageService = {
       age,
       isUnder12,
       isMinor,
-      passwordHash: user.password ? btoa(user.password) : '',
+      passwordHash: '',
       role: assignedRole,
       parentalConsent,
       consentRecords,
@@ -245,26 +242,11 @@ export const storageService = {
     return { success: true, user: newUser };
   },
 
-  authenticate(loginIdentifier: string, password: string): { success: boolean; user?: UserAccount; error?: string } {
-    const cleanId = loginIdentifier.trim().toLowerCase();
-    const accounts = this.getAccounts();
-    const account = accounts.find(a => 
-      a.email.toLowerCase() === cleanId || 
-      a.username.toLowerCase() === cleanId || 
-      (a.phone && a.phone.replace(/[^0-9]/g, '') === cleanId.replace(/[^0-9]/g, ''))
-    );
-
-    if (!account) {
-      return { success: false, error: 'Invalid credentials. No matching account found.' };
-    }
-
-    if (account.passwordHash !== btoa(password)) {
-      return { success: false, error: 'Invalid credentials. Password does not match.' };
-    }
-
-    this.setActiveSession(account.id);
-    this.recordAuditLog(account.id, account.email, account.role, 'USER_LOGIN', 'SESSION');
-    return { success: true, user: account };
+  authenticate(_loginIdentifier: string, _password: string): { success: boolean; user?: UserAccount; error?: string } {
+    return {
+      success: false,
+      error: 'Local password authentication is disabled. Please sign in with Supabase Auth.',
+    };
   },
 
   getActiveUser(): UserAccount | null {

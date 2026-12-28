@@ -108,6 +108,35 @@ export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({
           </div>
         </div>
 
+        {/* Intelligent Learning Discovery Entry Card */}
+        <div className="p-5 rounded-2xl bg-gradient-to-r from-[#0C101A] via-[#10182A] to-[#0C101A] border border-cyan-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-[11px] font-mono text-cyan-400 uppercase">
+              <Compass className="w-3.5 h-3.5" />
+              <span>Adaptive Assessment · 20 Skill Categories</span>
+            </div>
+            <h2 className="text-base font-bold text-white">Not sure what to learn next?</h2>
+            <p className="text-xs text-slate-400 max-w-2xl">
+              Complete SAN R10’s progressive discovery interview to map your real strengths, constraints, and goals into an individualized 5-stage roadmap you review and approve.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => onNavigate('discovery')}
+              className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-xs flex items-center gap-1.5 transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Start Discovery</span>
+            </button>
+            <button
+              onClick={() => onNavigate('roadmap')}
+              className="px-3.5 py-2 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-medium transition-colors"
+            >
+              View Roadmap
+            </button>
+          </div>
+        </div>
+
         {/* 2-Column Core Grid: Continue Learning + Today's Recommendation */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           

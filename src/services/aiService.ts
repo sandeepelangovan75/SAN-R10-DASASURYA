@@ -127,6 +127,17 @@ export interface ToolActionItem {
   permission: string;
 }
 
+async function safeReadJson<T>(res: Response, endpointLabel: string): Promise<T> {
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('application/json') && !contentType.includes('+json')) {
+    const rawPreview = (await res.text()).slice(0, 120).trim();
+    throw new Error(
+      `Expected JSON from ${endpointLabel} (HTTP ${res.status}), received non-JSON response${rawPreview ? `: ${rawPreview}` : ''}.`
+    );
+  }
+  return (await res.json()) as T;
+}
+
 export const aiService = {
   // SAN R10 10-Mode Chat Engine
   async chatSanR10(req: SanR10ChatRequest): Promise<SanR10ChatResponse> {
@@ -138,7 +149,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server status ${res.status}`);
-      return await res.json();
+      return await safeReadJson<SanR10ChatResponse>(res, '/api/sanr10/chat');
     } catch (err: any) {
       console.warn('SAN R10 API call fallback', err);
       return {
@@ -157,7 +168,7 @@ export const aiService = {
     try {
       const res = await fetch('/api/rag/documents');
       if (!res.ok) throw new Error('Failed to load documents');
-      const data = await res.json();
+      const data = await safeReadJson<{ documents?: KnowledgeDocSummary[] }>(res, '/api/rag/documents');
       return data.documents || [];
     } catch (e) {
       console.warn('Failed to fetch documents', e);
@@ -166,13 +177,20 @@ export const aiService = {
   },
 
   async uploadDocument(doc: { title: string; filename: string; content: string; userId?: string }): Promise<any> {
-    const res = await fetch('/api/rag/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(doc),
-    });
-    if (!res.ok) throw new Error('Upload failed');
-    return await res.json();
+    try {
+      const res = await fetch('/api/rag/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(doc),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(errText ? `Upload failed (HTTP ${res.status})` : `Upload failed (${res.status})`);
+      }
+      return await safeReadJson<any>(res, '/api/rag/upload');
+    } catch (err: any) {
+      throw new Error(err?.message || 'Document upload service is unavailable in this environment.');
+    }
   },
 
   async queryKnowledge(question: string, documentId?: string, language: string = 'en'): Promise<KnowledgeQueryResponse> {
@@ -183,7 +201,7 @@ export const aiService = {
         body: JSON.stringify({ question, documentId, language }),
       });
       if (!res.ok) throw new Error('Query failed');
-      return await res.json();
+      return await safeReadJson<KnowledgeQueryResponse>(res, '/api/rag/query');
     } catch (e) {
       return {
         success: true,
@@ -199,7 +217,7 @@ export const aiService = {
     try {
       const res = await fetch('/api/tools/list');
       if (!res.ok) throw new Error('Failed to load tools');
-      const data = await res.json();
+      const data = await safeReadJson<{ tools?: ToolActionItem[] }>(res, '/api/tools/list');
       return data.tools || [];
     } catch (e) {
       return [];
@@ -207,12 +225,25 @@ export const aiService = {
   },
 
   async executeTool(toolId: string, params: any = {}, confirmed: boolean = false, role: string = 'learner'): Promise<any> {
-    const res = await fetch('/api/tools/execute', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ toolId, params, confirmed, role }),
-    });
-    return await res.json();
+    try {
+      const res = await fetch('/api/tools/execute', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolId, params, confirmed, role }),
+      });
+      if (!res.ok) {
+        return {
+          success: false,
+          error: `Tool service unavailable (HTTP ${res.status}).`,
+        };
+      }
+      return await safeReadJson<any>(res, '/api/tools/execute');
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Tool execution endpoint is unavailable in this environment.',
+      };
+    }
   },
 
   // Socratic Guidance
@@ -225,7 +256,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
-      return await res.json();
+      return await safeReadJson<SocraticResponse>(res, '/api/gemini/socratic');
     } catch (err: any) {
       return {
         success: true,
@@ -246,7 +277,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
-      return await res.json();
+      return await safeReadJson<RoadmapGenerationResponse>(res, '/api/gemini/generate-roadmap');
     } catch (err: any) {
       return {
         success: true,
@@ -298,7 +329,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
-      return await res.json();
+      return await safeReadJson<ChakraGuidanceResponse>(res, '/api/chakra/guidance');
     } catch (err: any) {
       return {
         success: true,
@@ -321,7 +352,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
-      return await res.json();
+      return await safeReadJson<RavanaMindResponse>(res, '/api/gemini/ravana-mind');
     } catch (err: any) {
       return {
         success: true,
@@ -357,7 +388,7 @@ export const aiService = {
       });
 
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
-      return await res.json();
+      return await safeReadJson<DailyBriefResponse>(res, '/api/gemini/daily-brief');
     } catch (err: any) {
       return {
         success: true,

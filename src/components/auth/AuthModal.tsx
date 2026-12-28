@@ -496,7 +496,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             phone: supUser.phone || meta.phone,
             verificationChannel: supUser.phone ? 'phone' : 'email',
             isVerified: true,
-            verifiedAt: supUser.email_confirmed_at || supUser.confirmed_at || new Date().toISOString(),
+            verifiedAt: supUser.email_confirmed_at || supUser.phone_confirmed_at || new Date().toISOString(),
             dateOfBirth: cloudProfile?.dateOfBirth || meta.date_of_birth || '2000-01-01',
             age: cloudProfile?.age || 20,
             isUnder12: Boolean(cloudProfile?.isUnder12),

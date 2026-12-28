@@ -4,6 +4,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import { registerDiscoveryRoutes } from './serverDiscoveryRoutes.ts';
 
 dotenv.config({ path: ['.env.local', '.env'] });
 
@@ -1037,6 +1038,11 @@ app.post('/api/gemini/daily-brief', async (req, res) => {
 
   return res.json({ success: true, brief: fallback, source: 'san-r10-brief-heuristics' });
 });
+
+// -------------------------------------------------------------
+// 12. INTELLIGENT LEARNING DISCOVERY & PERSONALIZED ROADMAP
+// -------------------------------------------------------------
+registerDiscoveryRoutes(app, aiClient);
 
 // -------------------------------------------------------------
 // SERVER LIFECYCLE & VITE MOUNTING

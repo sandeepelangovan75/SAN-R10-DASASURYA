@@ -35,7 +35,12 @@ export const supabaseRealtimeService = {
     }
 
     if (activeChannel && activeUserId === userId) {
-      return () => this.unsubscribe();
+      const existingChannel = activeChannel;
+      return () => {
+        if (activeChannel === existingChannel) {
+          this.unsubscribe();
+        }
+      };
     }
 
     this.unsubscribe();
